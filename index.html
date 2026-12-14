@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>地震定位 Geiger 法｜Earthquake Location (Geiger)</title>
+<style>
+:root{--bg:#0b1220;--panel:#131e33;--panel2:#0f1930;--ink:#e8eefc;--mut:#9db0d4;--acc:#ffb454;--acc2:#4cc9f0;--bad:#ff6b81;--good:#51e6a8;--line:#26365c}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;background:radial-gradient(1000px 500px at 80% -10%,#1c2f57,var(--bg));color:var(--ink);line-height:1.55}
+header{padding:22px 16px 6px;max-width:1180px;margin:auto}h1{margin:0;font-size:clamp(24px,4.5vw,38px)}h1 .en{color:var(--acc);font-size:.55em;display:block;letter-spacing:.04em}
+.sub{color:var(--mut);max-width:78ch}.wrap{max-width:1180px;margin:auto;padding:12px 16px 30px;display:grid;gap:14px}
+.grid{display:grid;grid-template-columns:1.5fr 1fr;gap:14px}@media(max-width:860px){.grid{grid-template-columns:1fr}}
+.card{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);border-radius:16px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+h2{margin:0 0 10px;font-size:18px}h3{margin:14px 0 6px;font-size:15px;color:var(--acc)}
+canvas{width:100%;height:auto;display:block;background:#0a1428;border:1px solid var(--line);border-radius:12px;touch-action:none}
+label{display:block;font-size:13px;color:var(--mut);margin:10px 0 2px}label b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc)}select,input[type=number]{width:100%;background:#0a1428;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}button{background:#1d2c4f;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:9px 13px;cursor:pointer;font-size:14px}
+button:hover{border-color:var(--acc)}button.primary{background:var(--acc);color:#231300;font-weight:700;border-color:var(--acc)}button[aria-pressed=true]{background:var(--acc2);color:#03222e;font-weight:700}
+table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}th,td{padding:5px 6px;border-bottom:1px solid var(--line);text-align:right}th{color:var(--mut);font-weight:600}td:first-child,th:first-child{text-align:left}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.kpi{background:#0a1428;border:1px solid var(--line);border-radius:12px;padding:10px}.kpi .v{font-size:20px;font-weight:700;color:var(--acc)}.kpi .k{font-size:12px;color:var(--mut)}
+.note{font-size:13px;color:var(--mut)}.warn{color:var(--bad)}.ok{color:var(--good)}code{background:#0a1428;padding:1px 5px;border-radius:5px}
+footer{max-width:1180px;margin:auto;padding:0 16px 34px;color:var(--mut);font-size:13px}.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<header>
+<h1>地震定位 Geiger 法<span class="en">EARTHQUAKE LOCATION — GEIGER'S METHOD</span></h1>
+<p class="sub">在地圖上佈置測站、由「真實震源」（教學模型）產生 P 波到時，再用迭代最小二乘（Geiger 法）反演震源位置 (x, y, 深度) 與發震時刻 t₀。觀察殘差、阻尼（damping）、離群到時與不確定性橢球如何互相影響。</p>
+</header>
+<div class="wrap">
+<div class="grid">
+<section class="card">
+<h2>測站地圖（平面示意，單位 km）</h2>
+<canvas id="map" width="720" height="520" aria-label="測站與震源地圖"></canvas>
+<div class="btns" role="group" aria-label="地圖點擊模式">
+<button id="modeStation" aria-pressed="true">＋ 點擊新增測站</button>
+<button id="modeTrue" aria-pressed="false">◎ 點擊設定真實震央</button>
+<button id="modeGuess" aria-pressed="false">✕ 點擊設定初始猜測</button>
+</div>
+<p class="note">圖例：<span style="color:var(--acc2)">▲ 測站</span>、<span style="color:var(--bad)">★ 真實震源（範例）</span>、<span style="color:var(--acc)">✕ 反演/猜測</span>、橘色橢圓為 1σ 水平不確定性橢圓（共變異矩陣投影）。地圖為教學示意，非真實地理座標。</p>
+<h3>殘差（觀測 − 預測，秒）</h3>
+<canvas id="resid" width="720" height="180" aria-label="殘差長條圖"></canvas>
+</section>
+<section class="card">
+<h2>模型與反演控制</h2>
+<label>P 波速度 Vp（均勻半空間教學模型）<b><span id="vpV">6.0</span> km/s</b></label>
+<input type="range" id="vp" min="3" max="9" step="0.1" value="6">
+<label>真實震源深度<b><span id="depthV">10</span> km</b></label>
+<input type="range" id="depth" min="1" max="40" step="0.5" value="10">
+<label>初始猜測深度<b><span id="gdepthV">5</span> km</b></label>
+<input type="range" id="gdepth" min="0.5" max="40" step="0.5" value="5">
+<label>到時噪聲 σ（範例隨機噪聲）<b><span id="noiseV">0.05</span> s</b></label>
+<input type="range" id="noise" min="0" max="0.5" step="0.01" value="0.05">
+<label>阻尼 λ（Levenberg 阻尼，穩定病態問題）<b><span id="dampV">0.10</span></b></label>
+<input type="range" id="damp" min="0" max="2" step="0.01" value="0.1">
+<label>離群處理</label>
+<select id="robust">
+<option value="none">不用（普通最小二乘）</option>
+<option value="huber" selected>Huber 迭代重加權（IRLS）</option>
+<option value="reject">剔除 &gt;2.5σ 離群到時後重算</option>
+</select>
+<div class="btns">
+<button id="presetRing">範例：環狀測站網</button>
+<button id="presetCluster">範例：單側測站網</button>
+<button id="clearSt">清除測站</button>
+</div>
+<div class="btns">
+<button id="genPicks">重新產生到時</button>
+<button id="injectOutlier">注入一個離群到時 (+1.5 s)</button>
+</div>
+<div class="btns">
+<button id="stepBtn">單步迭代</button>
+<button id="runBtn" class="primary">▶ 執行 Geiger 反演</button>
+<button id="resetBtn">重設至初始猜測</button>
+</div>
+<p class="note" id="status" role="status">就緒。</p>
+<div class="kpis">
+<div class="kpi"><div class="v" id="kRms">—</div><div class="k">殘差 RMS (s)</div></div>
+<div class="kpi"><div class="v" id="kErr">—</div><div class="k">與真實震源距離 (km)</div></div>
+<div class="kpi"><div class="v" id="kIter">0</div><div class="k">迭代次數</div></div>
+<div class="kpi"><div class="v" id="kGap">—</div><div class="k">最大方位角空隙 (°)</div></div>
+</div>
+</section>
+</div>
+
+<section class="card">
+<h2>反演結果</h2>
+<div class="scroll"><table id="resultTable"><thead><tr><th>參數</th><th>真實值（範例）</th><th>反演值</th><th>1σ 不確定性</th></tr></thead><tbody></tbody></table></div>
+<p class="note" id="ellipsoidNote">不確定性橢球：由共變異矩陣 <code>C = σ²(GᵀWG)⁻¹</code> 的空間 3×3 子矩陣特徵值給出半軸長；σ 由殘差估計。測站幾何越差（方位角空隙大），橢球越拉長。</p>
+<h3>迭代歷程</h3>
+<div class="scroll"><table id="iterTable"><thead><tr><th>迭代</th><th>x (km)</th><th>y (km)</th><th>深度 (km)</th><th>t₀ (s)</th><th>RMS (s)</th><th>|Δm|</th></tr></thead><tbody></tbody></table></div>
+<h3>各測站到時與殘差</h3>
+<div class="scroll"><table id="stationTable"><thead><tr><th>測站</th><th>x</th><th>y</th><th>觀測到時 (s)</th><th>預測 (s)</th><th>殘差 (s)</th><th>權重</th><th>標記</th></tr></thead><tbody></tbody></table></div>
+</section>
+
+<section class="card">
+<h2>方法說明（教學模型）</h2>
+<p class="note">正演：均勻速度半空間中，測站 i 的預測到時 <code>tᵢ = t₀ + √[(x−xᵢ)²+(y−yᵢ)²+z²]/Vp</code>。Geiger 法把非線性問題在目前估計附近線性化：殘差 <code>r = t_obs − t_pred(m)</code>，偏導數（Jacobian）<code>∂t/∂x=(x−xᵢ)/(Vp·R)</code>、<code>∂t/∂y</code>、<code>∂t/∂z</code> 類推、<code>∂t/∂t₀=1</code>；每步解阻尼正規方程 <code>(GᵀWG+λ²I)Δm = GᵀWr</code> 並更新 <code>m ← m+Δm</code>，直到步長與 RMS 收斂。深度與 t₀ 常強烈耦合（trade-off），這正是共變異矩陣非對角項與拉長橢球的來源。真實定位還需三維速度模型、S 波到時、測站校正與品質加權——本頁為簡化教學模型，範例到時為合成資料（示意）。</p>
+</section>
+</div>
+<footer>免責聲明：本網站為非營利教育用途之教學模型與示意範例，合成到時與均勻速度假設不等同真實地震定位作業；不得用於防災、警報或任何安全決策。資料僅在本機瀏覽器計算，不上傳。</footer>
+
+<script>
+"use strict";
+/* ---------- linear algebra ---------- */
+function solveLinear(A,b){var n=b.length,M=A.map(function(r,i){return r.concat([b[i]]);});
+ for(var c=0;c<n;c++){var p=c;for(var r=c+1;r<n;r++)if(Math.abs(M[r][c])>Math.abs(M[p][c]))p=r;
+  if(Math.abs(M[p][c])<1e-14)throw new Error("singular matrix");
+  var t=M[c];M[c]=M[p];M[p]=t;
+  for(var r2=0;r2<n;r2++){if(r2===c)continue;var f=M[r2][c]/M[c][c];for(var k=c;k<=n;k++)M[r2][k]-=f*M[c][k];}}
+ return M.map(function(r,i){return r[n]/r[i];});}
+function invertMatrix(A){var n=A.length,cols=[];
+ for(var i=0;i<n;i++){var e=new Array(n).fill(0);e[i]=1;cols.push(solveLinear(A,e));}
+ return A.map(function(_,r){return cols.map(function(c){return c[r];});});}
+/* Jacobi eigendecomposition for symmetric matrix; returns {values, vectors(columns)} */
+function jacobiEigen(Ain){var n=Ain.length,A=Ain.map(function(r){return r.slice();});
+ var V=A.map(function(_,i){return A.map(function(_,j){return i===j?1:0;});});
+ for(var sweep=0;sweep<100;sweep++){var off=0;
+  for(var p=0;p<n;p++)for(var q=p+1;q<n;q++)off+=A[p][q]*A[p][q];
+  if(off<1e-24)break;
+  for(var p2=0;p2<n;p2++)for(var q2=p2+1;q2<n;q2++){
+   if(Math.abs(A[p2][q2])<1e-15)continue;
+   var theta=0.5*Math.atan2(2*A[p2][q2],A[q2][q2]-A[p2][p2]);
+   var c=Math.cos(theta),s=Math.sin(theta);
+   for(var k=0;k<n;k++){var akp=A[k][p2],akq=A[k][q2];A[k][p2]=c*akp-s*akq;A[k][q2]=s*akp+c*akq;}
+   for(var k2=0;k2<n;k2++){var apk=A[p2][k2],aqk=A[q2][k2];A[p2][k2]=c*apk-s*aqk;A[q2][k2]=s*apk+c*aqk;}
+   for(var k3=0;k3<n;k3++){var vkp=V[k3][p2],vkq=V[k3][q2];V[k3][p2]=c*vkp-s*vkq;V[k3][q2]=s*vkp+c*vkq;}}}
+ var idx=A.map(function(_,i){return i;}).sort(function(a,b){return A[b][b]-A[a][a];});
+ return {values:idx.map(function(i){return A[i][i];}),
+         vectors:idx.map(function(i){return V.map(function(r){return r[i];});})};} /* vectors[j] = eigenvector j */
+/* seeded RNG (mulberry32) + gaussian */
+function makeRng(seed){var a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function gauss(rng){var u=0,v=0;while(u===0)u=rng();while(v===0)v=rng();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v);}
+
+/* ---------- forward model ---------- */
+/* m=[x,y,z,t0] km,km,km,s ; station {x,y} at surface z=0 */
+function travelTime(m,st,vp){var dx=m[0]-st.x,dy=m[1]-st.y;return Math.sqrt(dx*dx+dy*dy+m[2]*m[2])/vp;}
+function predict(m,st,vp){return m[3]+travelTime(m,st,vp);}
+function jacobianRow(m,st,vp){var dx=m[0]-st.x,dy=m[1]-st.y,R=Math.sqrt(dx*dx+dy*dy+m[2]*m[2]);
+ if(R<1e-9)R=1e-9;var s=1/(vp*R);return [dx*s,dy*s,m[2]*s,1];}
+function residuals(m,stations,arrivals,vp){return stations.map(function(st,i){return arrivals[i]-predict(m,st,vp);});}
+function rmsOf(r){return Math.sqrt(r.reduce(function(a,v){return a+v*v;},0)/Math.max(1,r.length));}
+function azimuthalGap(m,stations){if(stations.length<2)return 360;
+ var az=stations.map(function(st){return Math.atan2(st.y-m[1],st.x-m[0])*180/Math.PI;}).sort(function(a,b){return a-b;});
+ var gap=0;for(var i=0;i<az.length;i++){var d=(az[(i+1)%az.length]-az[i]+360)%360;if(d>gap)gap=d;}return gap;}
+
+/* One damped, weighted Geiger step. Returns {mNext, step, weights, residuals, rms} */
+function geigerStep(m,stations,arrivals,vp,opts){
+ opts=opts||{};var lambda=opts.damping!=null?opts.damping:0.1;
+ var r=residuals(m,stations,arrivals,vp);
+ var weights=stations.map(function(){return 1;});
+ if(opts.robust==="huber"){
+   var med=r.slice().sort(function(a,b){return a-b;})[Math.floor(r.length/2)]||0;
+   var mad=r.map(function(v){return Math.abs(v-med);}).sort(function(a,b){return a-b;})[Math.floor(r.length/2)]||0;
+   var sigma=Math.max(1.4826*mad,opts.sigmaFloor||0.02),k=1.345*sigma;
+   weights=r.map(function(v){var a=Math.abs(v);return a<=k?1:k/a;});
+ } else if(opts.robust==="reject"&&r.length>5){
+   var s0=Math.max(rmsOf(r),1e-6);
+   weights=r.map(function(v){return Math.abs(v)>2.5*s0?0:1;});
+   if(weights.reduce(function(a,v){return a+v;},0)<5)weights=stations.map(function(){return 1;});
+ }
+ var G=stations.map(function(st){return jacobianRow(m,st,vp);});
+ var GtG=[[0,0,0,0],[0,0,0,0],[0,0,0,0],[0,0,0,0]],Gtr=[0,0,0,0];
+ for(var i=0;i<stations.length;i++){var w=weights[i];if(w===0)continue;
+  for(var a=0;a<4;a++){Gtr[a]+=w*G[i][a]*r[i];for(var b=0;b<4;b++)GtG[a][b]+=w*G[i][a]*G[i][b];}}
+ /* damping scaled by diagonal (Marquardt) so units of t0 vs km are comparable */
+ var A=GtG.map(function(row,a){return row.map(function(v,b){return v+(a===b?lambda*lambda*Math.max(GtG[a][a],1e-9):0);});});
+ var dm=solveLinear(A,Gtr);
+ var maxStep=opts.maxStep||25,norm=Math.sqrt(dm[0]*dm[0]+dm[1]*dm[1]+dm[2]*dm[2]);
+ if(norm>maxStep){var f=maxStep/norm;dm=[dm[0]*f,dm[1]*f,dm[2]*f,dm[3]];}
+ var mNext=[m[0]+dm[0],m[1]+dm[1],Math.max(0.05,m[2]+dm[2]),m[3]+dm[3]];
+ return {mNext:mNext,step:dm,weights:weights,residuals:r,rms:rmsOf(r)};}
+
+function covariance(m,stations,arrivals,vp,weights,sigmaOverride){
+ var r=residuals(m,stations,arrivals,vp);
+ var dof=Math.max(1,stations.length-4);
+ /* sigmaOverride: use a known picking-error sigma instead of the residual
+    estimate (fair geometry comparisons); otherwise estimate from residuals. */
+ var s2=sigmaOverride!=null?sigmaOverride*sigmaOverride
+   :r.reduce(function(a,v,i){return a+(weights?weights[i]:1)*v*v;},0)/dof;
+ var G=stations.map(function(st){return jacobianRow(m,st,vp);});
+ var GtG=[[0,0,0,0],[0,0,0,0],[0,0,0,0],[0,0,0,0]];
+ for(var i=0;i<stations.length;i++){var w=weights?weights[i]:1;
+  for(var a=0;a<4;a++)for(var b=0;b<4;b++)GtG[a][b]+=w*G[i][a]*G[i][b];}
+ var inv;try{inv=invertMatrix(GtG);}catch(e){return null;}
+ var C=inv.map(function(row){return row.map(function(v){return v*s2;});});
+ var spatial=[0,1,2].map(function(a){return [0,1,2].map(function(b){return C[a][b];});});
+ var eig=jacobiEigen(spatial);
+ return {C:C,sigma:Math.sqrt(s2),
+   std:[0,1,2,3].map(function(a){return Math.sqrt(Math.max(0,C[a][a]));}),
+   ellipsoidAxes:eig.values.map(function(v){return Math.sqrt(Math.max(0,v));}),
+   ellipsoidVectors:eig.vectors};}
+
+function invert(stations,arrivals,init,vp,opts){
+ opts=opts||{};var maxIter=opts.maxIter||50,tol=opts.tol||1e-4; /* 0.1 m step = converged */
+ var m=init.slice(),history=[],weights=stations.map(function(){return 1;}),converged=false;
+ for(var it=0;it<maxIter;it++){
+  var out=geigerStep(m,stations,arrivals,vp,opts);weights=out.weights;
+  var stepNorm=Math.sqrt(out.step[0]*out.step[0]+out.step[1]*out.step[1]+out.step[2]*out.step[2]);
+  history.push({iter:it,m:m.slice(),rms:out.rms,step:stepNorm});
+  m=out.mNext;
+  if(stepNorm<tol){converged=true;break;}
+ }
+ var r=residuals(m,stations,arrivals,vp);
+ history.push({iter:history.length,m:m.slice(),rms:rmsOf(r),step:0});
+ var cov=covariance(m,stations,arrivals,vp,weights);
+ return {m:m,residuals:r,rms:rmsOf(r),history:history,weights:weights,
+   covariance:cov,converged:converged,iterations:history.length-1,
+   azimuthalGap:azimuthalGap(m,stations)};}
+
+function generateArrivals(trueM,stations,vp,noiseSigma,seed){
+ var rng=makeRng(seed==null?42:seed);
+ return stations.map(function(st){return predict(trueM,st,vp)+(noiseSigma?gauss(rng)*noiseSigma:0);});}
+
+/* ---------- UI state ---------- */
+var state={stations:[],arrivals:[],trueM:[8,6,10,2.0],guess:[0,0,5,0],current:null,
+ history:[],weights:[],mode:"station",seed:42,outlierIndex:-1};
+function $(id){return document.getElementById(id);}
+function vp(){return parseFloat($("vp").value);}
+function ringStations(){var s=[];for(var i=0;i<10;i++){var a=i/10*2*Math.PI;
+ s.push({x:Math.round(34*Math.cos(a)*10)/10,y:Math.round(30*Math.sin(a)*10)/10});}
+ /* inner stations: near stations are what constrain depth vs t0 */
+ s.push({x:12,y:-10},{x:-14,y:8},{x:4,y:16},{x:-6,y:-16},{x:18,y:14});return s;}
+function clusterStations(){return [{x:28,y:20},{x:36,y:8},{x:30,y:-6},{x:40,y:16},{x:24,y:28},{x:38,y:-16},{x:20,y:12},{x:44,y:2}];}
+function regen(){state.trueM[2]=parseFloat($("depth").value);
+ state.arrivals=generateArrivals(state.trueM,state.stations,vp(),parseFloat($("noise").value),state.seed);
+ state.outlierIndex=-1;resetToGuess();}
+function resetToGuess(){state.guess[2]=parseFloat($("gdepth").value);
+ state.current=state.guess.slice();state.history=[{iter:0,m:state.current.slice(),
+  rms:state.stations.length?rmsOf(residuals(state.current,state.stations,state.arrivals,vp())):0,step:0}];
+ state.weights=state.stations.map(function(){return 1;});render();}
+function opts(){return {damping:parseFloat($("damp").value),robust:$("robust").value};}
+function doStep(){if(state.stations.length<5){$("status").textContent="至少需要 5 個測站（4 個未知數 + 冗餘）。";return;}
+ try{var out=geigerStep(state.current,state.stations,state.arrivals,vp(),opts());
+  state.current=out.mNext;state.weights=out.weights;
+  var r=residuals(state.current,state.stations,state.arrivals,vp());
+  state.history.push({iter:state.history.length,m:state.current.slice(),rms:rmsOf(r),
+   step:Math.sqrt(out.step[0]*out.step[0]+out.step[1]*out.step[1]+out.step[2]*out.step[2])});
+  $("status").textContent="已迭代一步，RMS = "+rmsOf(r).toFixed(4)+" s。";render();
+ }catch(e){$("status").textContent="求解失敗："+e.message+"（測站幾何可能退化，請增加測站或加大阻尼）";}}
+function doRun(){if(state.stations.length<5){$("status").textContent="至少需要 5 個測站。";return;}
+ try{var res=invert(state.stations,state.arrivals,state.guess,vp(),opts());
+  state.current=res.m;state.history=res.history;state.weights=res.weights;
+  $("status").innerHTML=res.converged?'<span class="ok">已收斂</span>，RMS = '+res.rms.toFixed(4)+" s。"
+   :"達到迭代上限，RMS = "+res.rms.toFixed(4)+" s（可調整阻尼/初始猜測再試）。";
+  render();
+ }catch(e){$("status").textContent="求解失敗："+e.message;}}
+function fmt(v,d){return (v==null||!isFinite(v))?"—":v.toFixed(d==null?2:d);}
+function render(){
+ ["vp","depth","gdepth","noise","damp"].forEach(function(id){var el=$(id+"V");if(el)el.textContent=$(id).value;});
+ var m=state.current||state.guess;
+ var r=state.stations.length?residuals(m,state.stations,state.arrivals,vp()):[];
+ var cov=state.stations.length>=5?covariance(m,state.stations,state.arrivals,vp(),state.weights):null;
+ $("kRms").textContent=r.length?fmt(rmsOf(r),3):"—";
+ var err=Math.sqrt(Math.pow(m[0]-state.trueM[0],2)+Math.pow(m[1]-state.trueM[1],2)+Math.pow(m[2]-state.trueM[2],2));
+ $("kErr").textContent=fmt(err,2);
+ $("kIter").textContent=Math.max(0,state.history.length-1);
+ $("kGap").textContent=state.stations.length?fmt(azimuthalGap(m,state.stations),0):"—";
+ var names=["x (km)","y (km)","深度 z (km)","發震時刻 t₀ (s)"];
+ $("resultTable").querySelector("tbody").innerHTML=names.map(function(n,i){
+  return "<tr><td>"+n+"</td><td>"+fmt(state.trueM[i],3)+"</td><td>"+fmt(m[i],3)+"</td><td>± "+
+   (cov?fmt(cov.std[i],3):"—")+"</td></tr>";}).join("");
+ if(cov)$("ellipsoidNote").textContent="1σ 不確定性橢球半軸（km）："+
+  cov.ellipsoidAxes.map(function(v){return fmt(v,2);}).join(" × ")+
+  "；殘差估計 σ = "+fmt(cov.sigma,3)+" s。橢球越拉長，代表該方向約束越弱（常見於單側測站網或深度–t₀ 耦合）。";
+ $("iterTable").querySelector("tbody").innerHTML=state.history.map(function(h){
+  return "<tr><td>"+h.iter+"</td><td>"+fmt(h.m[0])+"</td><td>"+fmt(h.m[1])+"</td><td>"+fmt(h.m[2])+
+   "</td><td>"+fmt(h.m[3],3)+"</td><td>"+fmt(h.rms,4)+"</td><td>"+fmt(h.step,3)+"</td></tr>";}).join("");
+ $("stationTable").querySelector("tbody").innerHTML=state.stations.map(function(st,i){
+  var flag=i===state.outlierIndex?'<span class="warn">注入離群</span>':
+   (state.weights[i]===0?'<span class="warn">已剔除</span>':
+   (state.weights[i]<0.99?'<span class="warn">降權</span>':""));
+  return "<tr><td>S"+(i+1)+"</td><td>"+fmt(st.x,1)+"</td><td>"+fmt(st.y,1)+"</td><td>"+fmt(state.arrivals[i],3)+
+   "</td><td>"+fmt(predict(m,st,vp()),3)+"</td><td>"+fmt(r[i],3)+"</td><td>"+fmt(state.weights[i]==null?1:state.weights[i],2)+
+   "</td><td>"+flag+"</td></tr>";}).join("");
+ drawMap(m,cov);drawResid(r);
+}
+function ctxOf(id){var c=$(id);if(!c||!c.getContext)return null;try{return c.getContext("2d");}catch(e){return null;}}
+var VIEW={xmin:-55,xmax:55,ymin:-42,ymax:42};
+function toPx(c,x,y){return [(x-VIEW.xmin)/(VIEW.xmax-VIEW.xmin)*c.width,
+ c.height-(y-VIEW.ymin)/(VIEW.ymax-VIEW.ymin)*c.height];}
+function drawMap(m,cov){var c=$("map"),g=ctxOf("map");if(!g)return;
+ g.clearRect(0,0,c.width,c.height);g.strokeStyle="#1d2c4f";g.fillStyle="#5f76a8";g.font="11px system-ui";
+ for(var gx=-50;gx<=50;gx+=10){var a=toPx(c,gx,VIEW.ymin),b=toPx(c,gx,VIEW.ymax);
+  g.beginPath();g.moveTo(a[0],a[1]);g.lineTo(b[0],b[1]);g.stroke();g.fillText(gx+"",a[0]+2,c.height-4);}
+ for(var gy=-40;gy<=40;gy+=10){var a2=toPx(c,VIEW.xmin,gy),b2=toPx(c,VIEW.xmax,gy);
+  g.beginPath();g.moveTo(a2[0],a2[1]);g.lineTo(b2[0],b2[1]);g.stroke();g.fillText(gy+"",4,a2[1]-3);}
+ /* iteration path */
+ if(state.history.length>1){g.strokeStyle="#ffb454";g.setLineDash([4,4]);g.beginPath();
+  state.history.forEach(function(h,i){var p=toPx(c,h.m[0],h.m[1]);i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]);});
+  g.stroke();g.setLineDash([]);}
+ /* 1-sigma horizontal ellipse from covariance xy block */
+ if(cov){var C=cov.C,sub=[[C[0][0],C[0][1]],[C[1][0],C[1][1]]],e=jacobiEigen(sub);
+  var ctr=toPx(c,m[0],m[1]),sx=c.width/(VIEW.xmax-VIEW.xmin),sy=c.height/(VIEW.ymax-VIEW.ymin);
+  g.strokeStyle="#ffb454";g.lineWidth=2;g.beginPath();
+  for(var t=0;t<=64;t++){var th=t/64*2*Math.PI;
+   var ex=Math.cos(th)*Math.sqrt(Math.max(0,e.values[0])),ey=Math.sin(th)*Math.sqrt(Math.max(0,e.values[1]));
+   var px=ctr[0]+(ex*e.vectors[0][0]+ey*e.vectors[1][0])*sx;
+   var py=ctr[1]-(ex*e.vectors[0][1]+ey*e.vectors[1][1])*sy;
+   t?g.lineTo(px,py):g.moveTo(px,py);}
+  g.closePath();g.stroke();g.lineWidth=1;}
+ state.stations.forEach(function(st,i){var p=toPx(c,st.x,st.y);
+  g.fillStyle=i===state.outlierIndex?"#ff6b81":"#4cc9f0";g.beginPath();
+  g.moveTo(p[0],p[1]-8);g.lineTo(p[0]-7,p[1]+6);g.lineTo(p[0]+7,p[1]+6);g.closePath();g.fill();
+  g.fillStyle="#cfe0ff";g.fillText("S"+(i+1),p[0]+8,p[1]+4);});
+ var tp=toPx(c,state.trueM[0],state.trueM[1]);g.fillStyle="#ff6b81";g.font="20px system-ui";
+ g.fillText("★",tp[0]-10,tp[1]+7);
+ var mp=toPx(c,m[0],m[1]);g.strokeStyle="#ffb454";g.lineWidth=2.5;g.beginPath();
+ g.moveTo(mp[0]-8,mp[1]-8);g.lineTo(mp[0]+8,mp[1]+8);g.moveTo(mp[0]+8,mp[1]-8);g.lineTo(mp[0]-8,mp[1]+8);g.stroke();g.lineWidth=1;
+}
+function drawResid(r){var c=$("resid"),g=ctxOf("resid");if(!g)return;
+ g.clearRect(0,0,c.width,c.height);if(!r.length)return;
+ var mx=Math.max(0.05,Math.max.apply(null,r.map(Math.abs))),mid=c.height/2;
+ g.strokeStyle="#3a4f82";g.beginPath();g.moveTo(0,mid);g.lineTo(c.width,mid);g.stroke();
+ var bw=c.width/Math.max(1,r.length);
+ r.forEach(function(v,i){var h=v/mx*(mid-14);
+  g.fillStyle=i===state.outlierIndex?"#ff6b81":(Math.abs(v)>2*rmsOf(r)?"#ffb454":"#4cc9f0");
+  g.fillRect(i*bw+3,mid-h,bw-6,h);
+  g.fillStyle="#9db0d4";g.font="10px system-ui";g.fillText("S"+(i+1),i*bw+4,c.height-3);});
+ g.fillStyle="#9db0d4";g.fillText("+"+mx.toFixed(2)+" s",6,14);g.fillText("−"+mx.toFixed(2)+" s",6,c.height-16);
+}
+/* events */
+function setMode(mode){state.mode=mode;
+ [["modeStation","station"],["modeTrue","true"],["modeGuess","guess"]].forEach(function(p){
+  $(p[0]).setAttribute("aria-pressed",p[1]===mode?"true":"false");});}
+$("modeStation").addEventListener("click",function(){setMode("station");});
+$("modeTrue").addEventListener("click",function(){setMode("true");});
+$("modeGuess").addEventListener("click",function(){setMode("guess");});
+$("map").addEventListener("click",function(ev){var c=$("map"),rect=c.getBoundingClientRect();
+ var x=VIEW.xmin+(ev.clientX-rect.left)/rect.width*(VIEW.xmax-VIEW.xmin);
+ var y=VIEW.ymax-(ev.clientY-rect.top)/rect.height*(VIEW.ymax-VIEW.ymin);
+ x=Math.round(x*10)/10;y=Math.round(y*10)/10;
+ if(state.mode==="station"){state.stations.push({x:x,y:y});regen();}
+ else if(state.mode==="true"){state.trueM[0]=x;state.trueM[1]=y;regen();}
+ else{state.guess[0]=x;state.guess[1]=y;resetToGuess();}});
+$("presetRing").addEventListener("click",function(){state.stations=ringStations();regen();});
+$("presetCluster").addEventListener("click",function(){state.stations=clusterStations();regen();});
+$("clearSt").addEventListener("click",function(){state.stations=[];state.arrivals=[];resetToGuess();});
+$("genPicks").addEventListener("click",function(){state.seed=(state.seed*1103515245+12345)%2147483648;regen();});
+$("injectOutlier").addEventListener("click",function(){if(!state.stations.length)return;
+ state.outlierIndex=Math.floor(state.stations.length/2);state.arrivals[state.outlierIndex]+=1.5;
+ $("status").innerHTML='<span class="warn">已在 S'+(state.outlierIndex+1)+' 注入 +1.5 s 離群到時</span>；比較三種離群處理的結果。';render();});
+$("stepBtn").addEventListener("click",doStep);
+$("runBtn").addEventListener("click",doRun);
+$("resetBtn").addEventListener("click",resetToGuess);
+["vp","depth","noise"].forEach(function(id){$(id).addEventListener("input",regen);});
+$("gdepth").addEventListener("input",resetToGuess);
+["damp","robust"].forEach(function(id){$(id).addEventListener("input",render);$(id).addEventListener("change",render);});
+state.stations=ringStations();regen();doRun();
+
+window.__app={travelTime:travelTime,predict:predict,jacobianRow:jacobianRow,residuals:residuals,
+ rmsOf:rmsOf,geigerStep:geigerStep,invert:invert,covariance:covariance,
+ generateArrivals:generateArrivals,azimuthalGap:azimuthalGap,solveLinear:solveLinear,
+ jacobiEigen:jacobiEigen,ringStations:ringStations,clusterStations:clusterStations,state:state};
+</script>
+</body>
+</html>
